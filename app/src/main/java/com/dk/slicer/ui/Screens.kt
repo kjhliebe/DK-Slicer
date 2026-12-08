@@ -107,6 +107,7 @@ fun AppScreen(vm: AppViewModel) {
     val saveLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
         uri?.let { vm.saveTo(it) }
     }
+    val onSaveLocal = { saveLauncher.launch(vm.suggestedFileName()) }
     // jump to preview when a slice finishes
     LaunchedEffect(vm.result) { if (vm.result != null) tab = 2 }
 
@@ -146,6 +147,37 @@ fun AppScreen(vm: AppViewModel) {
             dismissButton = { TextButton(onClick = { vm.cancelSlice() }) { Text("취소") } },
             title = { Text("슬라이스 중… ${(p * 100).roundToInt()}%") },
             text = { LinearProgressIndicator(progress = { p }, modifier = Modifier.fillMaxWidth()) },
+        )
+    }
+    vm.uploadIssue?.let { issue ->
+        AlertDialog(
+            onDismissRequest = { vm.dismissUploadIssue() },
+            title = {
+                Text(if (issue.notOnCard) "업로드는 끝났지만 SD카드에 파일이 없어요" else "SD카드에 파일이 있는지 확인하지 못했어요")
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (issue.notOnCard) {
+                        Text("전송은 100%까지 갔지만 보드의 SD카드 목록에서 ${issue.sdPath} 파일을 제대로 찾지 못했어요. MKS TinyBee에서 가끔 생기는 문제예요.")
+                    } else {
+                        Text("업로드는 끝났지만 보드에서 SD카드 파일 목록을 받지 못해서, 파일이 제대로 저장됐는지 확인할 수 없어요.")
+                    }
+                    Text(issue.detail, fontSize = 12.sp, color = Color(0xFFA0AEC0))
+                    Text(
+                        if (issue.wantedPrint) "그래서 출력은 자동으로 시작하지 않았어요." else "출력은 시작하지 않았어요.",
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    if (!issue.notOnCard) Text("프린터 화면의 SD카드 메뉴에서 파일을 확인한 뒤 출력을 시작해도 돼요.", fontSize = 12.sp)
+                }
+            },
+            confirmButton = {
+                Column(horizontalAlignment = Alignment.End) {
+                    TextButton(onClick = { vm.retryUpload() }) { Text("다시 업로드") }
+                    TextButton(onClick = { vm.dismissUploadIssue(); onSaveLocal() }) { Text("휴대폰에 G-code 저장") }
+                    if (!issue.notOnCard) TextButton(onClick = { vm.startPrintAnyway() }) { Text("그래도 출력 시작") }
+                    TextButton(onClick = { vm.dismissUploadIssue() }) { Text("닫기") }
+                }
+            },
         )
     }
     vm.busyText?.let { t ->

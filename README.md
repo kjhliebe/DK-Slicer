@@ -72,8 +72,17 @@ route them over mobile data):
   and the file part `myfile[]` with `filename="/<NAME>.GCO"`. The board stores files with
   8.3 names, so the app generates an 8.3 name itself. If `/upload` returns 404 it retries
   `/sdfiles` (ESP3D 3.x); the endpoint can also be chosen in settings.
+- **Verify on SD (1.0.1+)**: the MKS TinyBee can report 100% while leaving no file on the card,
+  so after the upload the app reads the SD listing back — `GET /upload?path=/` (ESP3DLib 1.x) or
+  `GET /sdfiles?path=/` (ESP3D 3.x) — and checks that `<NAME>.GCO` is listed with the size that
+  was sent (the board prints sizes like `12.34 KB`, so a ±0.01-unit rounding margin is allowed).
+  A missing file is re-checked up to 3 times. If the file is missing or the size is wrong, the
+  app shows *"업로드는 끝났지만 SD카드에 파일이 없어요"* with **다시 업로드** / **휴대폰에 G-code 저장**.
+  If the listing can't be read, it says the upload could not be verified and offers
+  **그래도 출력 시작**.
 - **Start print**: `GET /command?commandText=M23%20/name.gco` then `M24`
-  (`cmd=` is sent as well for ESP3D 3.x).
+  (`cmd=` is sent as well for ESP3D 3.x) — only after the SD check passed (or when you
+  choose *그래도 출력 시작*).
 
 ### Build
 ```
@@ -124,6 +133,15 @@ Without it, the release APK is built unsigned.
 2. **설정 → 프린터**에서 IP(기본 `192.168.0.1`)를 확인하고 **연결 테스트**를 누릅니다.
 3. 슬라이스 후 **미리보기·출력 → 프린터로 전송**. **업로드 후 바로 출력**을 켜면 바로 출력이 시작됩니다.
    파일 이름은 보드 규칙에 맞게 8.3 형식(예: `CUBE.GCO`)으로 바뀝니다.
+4. 업로드가 끝나면 앱이 보드의 SD카드 목록을 다시 읽어 파일과 크기를 확인합니다. 파일이 없거나 크기가
+   다르면 "업로드는 끝났지만 SD카드에 파일이 없어요" 창이 뜨고 출력은 시작하지 않습니다(**다시 업로드** /
+   **휴대폰에 G-code 저장**). 목록을 읽지 못하면 확인할 수 없었다고 알려주고 **그래도 출력 시작**을 고를 수 있습니다.
+
+## Changelog
+- **1.0.1** — After a Wi-Fi upload, the app checks the board's SD listing for the file and its size
+  (works around the MKS TinyBee "100% but no file" bug). The print is never auto-started unless that
+  check passes. 업로드 후 SD카드에 파일이 실제로 있는지 확인하고, 확인되지 않으면 자동 출력하지 않습니다.
+- **1.0.0** — First release.
 
 ## License
 MIT — see [LICENSE](LICENSE). Third-party components: see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)

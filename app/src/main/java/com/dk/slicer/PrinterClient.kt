@@ -6,6 +6,9 @@ import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
 import com.dk.slicer.core.Esp3d
+import com.dk.slicer.core.ListingFormatException
+import com.dk.slicer.core.SdListingParser
+import com.dk.slicer.core.UploadVerification
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
@@ -20,6 +23,17 @@ import kotlin.coroutines.coroutineContext
 import kotlin.coroutines.resume
 
 class PrinterException(msg: String) : IOException(msg)
+
+/** Result of an upload whose bytes reached the board; what happened on the SD card afterwards. */
+sealed class UploadOutcome {
+    abstract val sdPath: String
+    /** File confirmed in the SD listing with the expected size. [printStarted] if M23/M24 were sent. */
+    data class Verified(override val sdPath: String, val sizeText: String, val printStarted: Boolean) : UploadOutcome()
+    /** Listing says the file is missing or has the wrong size (or the board reported a failed upload). Print NOT started. */
+    data class NotOnCard(override val sdPath: String, val detail: String) : UploadOutcome()
+    /** The listing could not be fetched or understood, so the upload is unconfirmed. Print NOT started. */
+    data class Unverified(override val sdPath: String, val detail: String) : UploadOutcome()
+}
 
 /**
  * Talks to the ESP3DLib web server on the MKS TinyBee.
@@ -87,7 +101,10 @@ class PrinterClient(private val context: Context) {
 
     /**
      * Uploads [file] to the SD card as [dosName] (8.3). Tries [uploadPath] first, then the other
-     * known ESP3D endpoint if the first returns 404. Optionally starts the print (M23 + M24).
+     * known ESP3D endpoint if the first returns 404. Then reads the SD listing back
+     * ([Esp3d.listQuery]) and checks the file is there with the right size — the MKS TinyBee
+     * (ESP3DLib 1.x) can report 100% while leaving nothing on the card. M23 + M24 are sent only
+     * when [startPrint] is set AND that check passed.
      */
     suspend fun upload(
         ip: String,
@@ -96,27 +113,32 @@ class PrinterClient(private val context: Context) {
         dosName: String,
         startPrint: Boolean,
         onProgress: (Float) -> Unit,
-    ): String = withContext(Dispatchers.IO) {
+    ): UploadOutcome = withContext(Dispatchers.IO) {
         val h = acquireWifi()
         try {
             val sdPath = "/$dosName"
+            val size = file.length()
             val paths = listOf(uploadPath, if (uploadPath == Esp3d.UPLOAD_V1) Esp3d.UPLOAD_V3 else Esp3d.UPLOAD_V1).distinct()
             var lastErr: Exception? = null
             for (p in paths) {
+                val reply: PostReply
                 try {
-                    val code = post(h.network, base(ip) + p + "?path=/", file, sdPath, onProgress)
-                    if (code == 404) { lastErr = PrinterException("$p: 404"); continue }
-                    if (code !in 200..299) throw PrinterException("업로드 실패 (HTTP $code)")
-                    var msg = "업로드 완료: $sdPath ($p)"
-                    if (startPrint) {
-                        delay(800)
-                        commandOn(h.network, ip, "M23 ${sdPath.lowercase()}")
-                        delay(800)
-                        commandOn(h.network, ip, "M24")
-                        msg += " · 출력 시작"
-                    }
-                    return@withContext msg
+                    reply = post(h.network, base(ip) + p + "?path=/", file, sdPath, onProgress)
                 } catch (e: PrinterException) { throw e } catch (e: IOException) { lastErr = e; break }
+                if (reply.code == 404) { lastErr = PrinterException("$p: 404"); continue }
+                if (reply.code !in 200..299) throw PrinterException("업로드 실패 (HTTP ${reply.code})")
+                // ESP3D answers the POST with the listing JSON; its status is "Upload failed" when the board gave up.
+                val postStatus = runCatching { SdListingParser.parse(reply.body).status }.getOrElse { reply.body }
+                if (postStatus.contains("failed", ignoreCase = true))
+                    return@withContext UploadOutcome.NotOnCard(sdPath, "보드가 업로드 실패를 알렸어요: ${postStatus.take(120)}")
+
+                onProgress(1f)
+                val outcome = verifyOnCard(h.network, ip, p, dosName, size)
+                if (outcome is UploadOutcome.Verified && startPrint) {
+                    startPrintOn(h.network, ip, sdPath)
+                    return@withContext outcome.copy(printStarted = true)
+                }
+                return@withContext outcome
             }
             throw PrinterException(
                 if (h.network == null) "Wi-Fi 네트워크를 찾을 수 없습니다. 프린터 Wi-Fi(MARLIN_ESP)에 연결했는지 확인하세요."
@@ -125,7 +147,65 @@ class PrinterClient(private val context: Context) {
         } finally { h.release() }
     }
 
-    private suspend fun post(network: Network?, url: String, file: File, sdPath: String, onProgress: (Float) -> Unit): Int {
+    /**
+     * GET the SD listing and check [dosName]. A missing file is re-checked a couple of times
+     * (the board may still be closing the file); a failing listing request is retried too.
+     */
+    private suspend fun verifyOnCard(network: Network?, ip: String, uploadPath: String, dosName: String, size: Long): UploadOutcome {
+        val sdPath = "/$dosName"
+        val url = base(ip) + Esp3d.listQuery(uploadPath)
+        var last: UploadOutcome? = null
+        for (attempt in 0 until 3) {
+            delay(if (attempt == 0) 700L else 1500L)
+            val body = try {
+                getText(network, url)
+            } catch (e: IOException) {
+                last = UploadOutcome.Unverified(sdPath, "SD카드 파일 목록을 받지 못했어요 (${Esp3d.listQuery(uploadPath)}: ${e.message ?: e.javaClass.simpleName})")
+                continue
+            }
+            val listing = try { SdListingParser.parse(body) } catch (e: ListingFormatException) {
+                last = UploadOutcome.Unverified(sdPath, "보드가 보낸 파일 목록을 해석할 수 없어요 (${e.message}): ${body.take(80)}")
+                continue
+            }
+            when (val v = SdListingParser.verify(listing, dosName, size)) {
+                is UploadVerification.Verified -> return UploadOutcome.Verified(sdPath, v.entry.sizeText, false)
+                is UploadVerification.WrongSize -> last = UploadOutcome.NotOnCard(sdPath,
+                    "SD카드에 $dosName 파일은 있지만 크기가 달라요 (보드: ${v.entry.sizeText}, 보낸 파일: ${SdListingParser.formatBytes(v.expected)}).")
+                is UploadVerification.Missing -> last = UploadOutcome.NotOnCard(sdPath, v.reason)
+                is UploadVerification.Unverifiable -> last = UploadOutcome.Unverified(sdPath, v.reason)
+            }
+        }
+        return last ?: UploadOutcome.Unverified(sdPath, "확인 결과가 없어요")
+    }
+
+    /** Starts printing a file already on the SD card (M23 + M24). */
+    suspend fun startPrint(ip: String, sdPath: String) = withContext(Dispatchers.IO) {
+        val h = acquireWifi()
+        try { startPrintOn(h.network, ip, sdPath) } finally { h.release() }
+    }
+
+    private suspend fun startPrintOn(network: Network?, ip: String, sdPath: String) {
+        delay(500)
+        commandOn(network, ip, "M23 ${sdPath.lowercase()}")
+        delay(800)
+        commandOn(network, ip, "M24")
+    }
+
+    private fun getText(network: Network?, url: String): String {
+        val c = open(network, URL(url))
+        c.connectTimeout = 5000; c.readTimeout = 15000
+        c.useCaches = false
+        try {
+            val code = c.responseCode
+            val body = (if (code in 200..299) c.inputStream else c.errorStream)?.bufferedReader()?.readText() ?: ""
+            if (code !in 200..299) throw PrinterException("HTTP $code ${body.take(80)}")
+            return body
+        } finally { c.disconnect() }
+    }
+
+    private class PostReply(val code: Int, val body: String)
+
+    private suspend fun post(network: Network?, url: String, file: File, sdPath: String, onProgress: (Float) -> Unit): PostReply {
         val size = file.length()
         val mp = Esp3d.multipart(sdPath, size)
         val c = open(network, URL(url))
@@ -159,8 +239,7 @@ class PrinterClient(private val context: Context) {
             }
             val code = c.responseCode
             val body = runCatching { (if (code in 200..299) c.inputStream else c.errorStream)?.bufferedReader()?.readText() }.getOrNull() ?: ""
-            if (code in 200..299 && body.contains("failed", ignoreCase = true)) throw PrinterException("보드가 업로드를 거부했습니다: ${body.take(120)}")
-            return code
+            return PostReply(code, body)
         } finally { c.disconnect() }
     }
 }

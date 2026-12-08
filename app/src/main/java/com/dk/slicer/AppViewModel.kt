@@ -32,6 +32,14 @@ class SliceUiResult(
     val settings: SliceSettings,
 )
 
+/** Shown as a dialog when an upload could not be confirmed on the SD card. Printing was not started. */
+data class UploadIssue(
+    val notOnCard: Boolean,   // true: listing shows the file missing / wrong size; false: could not check
+    val detail: String,
+    val sdPath: String,
+    val wantedPrint: Boolean,
+)
+
 class AppViewModel(app: Application) : AndroidViewModel(app) {
     private val store = SettingsStore(app)
     private val printer = PrinterClient(app)
@@ -47,6 +55,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     var uploadProgress by mutableStateOf<Float?>(null); private set
     var uploadName by mutableStateOf("")
     var message by mutableStateOf<String?>(null)
+    var uploadIssue by mutableStateOf<UploadIssue?>(null)
 
     private var nextId = 1L
     private var sliceJob: Job? = null
@@ -237,10 +246,15 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         uploadProgress = 0f
         uploadJob = viewModelScope.launch {
             try {
-                val msg = printer.upload(pr.ip, pr.uploadPath, r.file, name, pr.printAfterUpload) { p ->
+                val out = printer.upload(pr.ip, pr.uploadPath, r.file, name, pr.printAfterUpload) { p ->
                     viewModelScope.launch(Dispatchers.Main) { if (uploadProgress != null) uploadProgress = p }
                 }
-                message = msg
+                when (out) {
+                    is UploadOutcome.Verified -> message = "업로드·SD카드 확인 완료: ${out.sdPath} (${out.sizeText})" +
+                        if (out.printStarted) " · 출력 시작" else ""
+                    is UploadOutcome.NotOnCard -> uploadIssue = UploadIssue(true, out.detail, out.sdPath, pr.printAfterUpload)
+                    is UploadOutcome.Unverified -> uploadIssue = UploadIssue(false, out.detail, out.sdPath, pr.printAfterUpload)
+                }
             } catch (e: kotlinx.coroutines.CancellationException) {
                 message = "전송 취소됨"
             } catch (e: Throwable) {
@@ -252,6 +266,23 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun cancelUpload() { uploadJob?.cancel() }
+
+    fun dismissUploadIssue() { uploadIssue = null }
+
+    fun retryUpload() { uploadIssue = null; sendToPrinter() }
+
+    /** Only offered when the SD listing could not be checked: the user chose to print anyway. */
+    fun startPrintAnyway() {
+        val issue = uploadIssue ?: return
+        uploadIssue = null
+        val pr = printerPrefs
+        viewModelScope.launch {
+            busyText = "출력 시작 명령 보내는 중…"
+            message = try { printer.startPrint(pr.ip, issue.sdPath); "출력 시작 명령 전송: ${issue.sdPath}" }
+                catch (e: Throwable) { "출력 시작 실패: ${e.message ?: e.javaClass.simpleName}" }
+            busyText = null
+        }
+    }
 
     fun testConnection() {
         val pr = printerPrefs

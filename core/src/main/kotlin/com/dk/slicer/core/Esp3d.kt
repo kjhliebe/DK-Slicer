@@ -17,6 +17,14 @@ object Esp3d {
     const val UPLOAD_V1 = "/upload"
     const val UPLOAD_V3 = "/sdfiles"
 
+    /**
+     * SD listing query for the endpoint that accepted the upload: ESP3DLib 1.x serves the listing
+     * from the same `/upload` URL (GET, handle_direct_SDFileList); ESP3D 3.x from `/sdfiles`
+     * (on 3.x `/upload` is the MKS-module handler, not a listing).
+     */
+    fun listQuery(uploadPath: String): String =
+        (if (uploadPath == UPLOAD_V3) UPLOAD_V3 else UPLOAD_V1) + "?path=/"
+
     /** 8.3 upper-case file name with .GCO extension, e.g. "CUBE20MM.GCO". */
     fun dosName(base: String): String {
         val cleaned = base.substringBeforeLast('.').uppercase(Locale.US)
