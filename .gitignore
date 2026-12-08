@@ -1,0 +1,25 @@
+# Build outputs
+build/
+*/build/
+.gradle/
+.kotlin/
+*.apk
+*.aab
+*.ap_
+*.dex
+captures/
+output-metadata.json
+
+# Local machine / IDE
+local.properties
+.idea/
+*.iml
+.DS_Store
+.externalNativeBuild/
+.cxx/
+
+# Signing secrets — never commit
+keystore/
+*.jks
+*.keystore
+keystore.properties

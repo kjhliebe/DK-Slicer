@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp"
+    android:viewportWidth="108" android:viewportHeight="108">
+    <!-- printed layers (accent) -->
+    <path android:strokeColor="#FF7A1A" android:strokeWidth="4.4" android:strokeLineCap="round"
+        android:pathData="M37,75.5H71" />
+    <path android:strokeColor="#FF7A1A" android:strokeWidth="4.4" android:strokeLineCap="round"
+        android:pathData="M35,69.5H73" />
+    <path android:strokeColor="#FF7A1A" android:strokeWidth="4.4" android:strokeLineCap="round"
+        android:pathData="M35,63.5H54" />
+    <!-- heater block -->
+    <path android:fillColor="#E8ECF1"
+        android:pathData="M39,27H69A3,3 0 0 1 72,30V44A3,3 0 0 1 69,47H39A3,3 0 0 1 36,44V30A3,3 0 0 1 39,27Z" />
+    <!-- nozzle cone + tip -->
+    <path android:fillColor="#E8ECF1" android:pathData="M45,47H63L57.5,57H50.5Z" />
+    <path android:fillColor="#E8ECF1" android:pathData="M52,56.5H56V59.5H52Z" />
+    <!-- DK monogram cut into the block -->
+    <path android:strokeColor="#11151B" android:strokeWidth="3" android:strokeLineCap="round" android:strokeLineJoin="round"
+        android:pathData="M44.5,31V43M44.5,31H47A6,6 0 0 1 47,43H44.5" />
+    <path android:strokeColor="#11151B" android:strokeWidth="3" android:strokeLineCap="round" android:strokeLineJoin="round"
+        android:pathData="M57,31V43M64,31L57.5,37L64,43" />
+</vector>
